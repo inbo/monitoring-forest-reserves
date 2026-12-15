@@ -699,7 +699,7 @@ dendro_by_diam_plot_species <-
 
 
 ```{r}
-# plot met hakhout deel leven en deel dood
+# plot met hakhout deel levend en deel dood
 data_stems_calc %>% filter(plot_id == 103 & period == 2 & ind_sht_cop == 12
                            & species == 28) %>% 
   select(plot_id, period, tree_measure_id
