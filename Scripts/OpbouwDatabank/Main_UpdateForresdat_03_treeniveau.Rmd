@@ -305,7 +305,7 @@ nrow(trees_old) - nrow(data_dendro_calc) == 0  # 36
 summary(data_dendro_calc)
 summary(trees_old)
 check <- trees_old %>% 
-  select(-dbh_class_5cm) %>% 
+  # select(-dbh_class_5cm) %>% 
   anti_join(data_dendro_calc, by = c("period", "plot_id", "tree_measure_id"))
 # 2379: dat zijn de dode delen van levende stoven die aan andere tree_id gekoppeld zijn
 check %>% filter(!str_detect(tree_id, "b")) %>% nrow() 
@@ -396,7 +396,8 @@ table(tree_id_missing$forest_reserve, tree_id_missing$period)
 
 # selectie om wijde tabel aan te maken
 tree_id_long <- tree_id %>%
-  select(plot_id, species, tree_id, period, tree_measure_id, dbh_mm, vol_tot_m3, alive_dead)
+  select(plot_id, species, tree_id, period, tree_measure_id, dbh_mm
+         , vol_bole_m3, vol_tot_m3, alive_dead)
 
 ```
 
@@ -445,10 +446,15 @@ Dit werkt enkel bij een unieke tree_id.
 
 Door recente omvorming komt een "tree" 2x voor bij hakhout met levend en dood deel: 
 een keer levend en een keer dood
-Gevolg: tree_wide bevat "lists" voor bv alive_dead_2 (zowel 11 als 12)
+Gevolg: `tree_id_wide` bevat "lists" voor bv alive_dead_2 (zowel 11 als 12)
 => oplossing: **bij hakhout dat uit twee delen bestaat het dode deel verwijderen,** 
 want is niet echt relevant.
 Dan wél het aantal spillen én al dan niet coppice vermelden doorheen de tijd!
+
+Hiervoor maken we een (beknopte) `tree_id_long` aan, met enkel de relevante variabelen en zonder dode delen van ook deels levend hakhout.
+
+Verderop wordt deze `tree_id_long` opnieuw aangemaakt mét ook de dode delen van 
+deels levend hakhout om een zo volledig mogelijke tabel te exporteren.
 
 ```{r dead_parts_living_coppice}
 # detecteren van hakhout bestaande uit twee delen 
@@ -468,22 +474,22 @@ tree_id_dead_part <- tree_id_levend_dood %>%
   filter(alive_dead == 12)
 ```
 
-
 ```{r tree_id_long, results='hide'}
 names(tree_id)
 # selectie om wijde tabel aan te maken
 tree_id_long <- tree_id %>%
   select(plot_id, period, tree_id, 
          species, ind_sht_cop,
-         dbh_mm, vol_tot_m3, alive_dead,
-         nr_of_stems) %>% 
+         dbh_mm, vol_bole_m3, vol_tot_m3, alive_dead,
+         nr_of_stems,
+         height_m, calc_height_m) %>% 
   arrange(period) %>% 
   left_join(plotinfo %>% select(plot_id, period, survey_number))
 # table wide obv survey_number => joinen met plotinfo
 ```
 ```{r delete_dead_parts_living_coppice}
 # detecteren van hakhout bestaande uit twee delen 
-# daarvan het dode deel verwijderen uit tree_id_long
+# daarvan het dode deel (tijdelijk) verwijderen uit tree_id_long
 tree_id_long_ <- tree_id_long %>% 
   anti_join(tree_id_dead_part)
 
@@ -504,7 +510,8 @@ tree_id_wide <- make_table_wide(table_long = tree_id_long
                                 , column_to_repeat = "survey_number"
                                 , columns_for_comparison = 
                                   c("alive_dead", "ind_sht_cop", "nr_of_stems",
-                                    "dbh_mm", "vol_tot_m3"))
+                                    "dbh_mm", "vol_bole_m3", "vol_tot_m3",
+                                    "height_m", "calc_height_m"))
 
 names(tree_id_wide)
 ```
@@ -567,7 +574,7 @@ tree_survey_wide_ <- tree_survey_wide %>%
          , tree_id, species, 
          , n_surveys
          , contains(c("survey_Y", "alive_dead", "ind_sht_cop", "nr_of_stems",
-                      "dbh", "vol")))
+                      "dbh", "vol", "height_m")))
 
 tree_id_wide <- tree_survey_wide_
 
@@ -594,6 +601,10 @@ Belangrijk hierbij is te beseffen dat sommige bomen in een bepaalde periode niet
 opgemeten zijn, omdat ze omgevallen zijn.
 Voor een volledig beeld moet men deze tabel dus combineren met tabel `plotinfo`. 
 
+Ander aandachtspunt is dat hier dubbele tree_id's voorkomen, nl. bij coppice dat uit een levend en dood deel bestaat.
+Deze dode delen zijn verwijderd bij de aanmaak van de wijde tabel (`tree_id_wide`) om 
+volume en diameteraangroei doorheen de tijd op te kunnen volgen.
+
 ```{r results='hide'}
 names(tree_id_long)
 
@@ -603,7 +614,8 @@ tree_id_long <- tree_id %>%
          , tree_id
          , decade = period, survey_number, year_dendro
          , species, ind_sht_cop, nr_of_stems, alive_dead
-         , dbh_mm, vol_tot_m3) %>% 
+         , dbh_mm, vol_bole_m3, vol_tot_m3
+         , height_m, calc_height_m) %>% 
   arrange(decade)
 
 # check: max. 4 surveys?
@@ -702,7 +714,7 @@ tree_id_less_var <- tree_id_less_var %>%
 ```
 
 
-```{r save_trees_access_csv, eval = FALSE}
+```{r save_trees_access_csv, eval = TRUE}
 # volgende functies heb ik zelf geschreven, zitten niet in het package!!!
 save_results_csv (
     results = list(trees_calc = tree_id_less_var),
@@ -734,7 +746,7 @@ odbcClose(con)
 ```
 
 
-```{r save_trees_wide_access_csv, eval = FALSE}
+```{r save_trees_wide_access_csv, eval = TRUE}
 # volgende functies heb ik zelf geschreven, zitten niet in het package!!!
 save_results_csv (
     results = list(trees_wide = tree_id_wide),
@@ -743,7 +755,7 @@ save_results_csv (
 
 # afgerond voor export naar access
 tree_id_wide_round <- tree_id_wide %>% 
-  # mutate_at(c("calc_height_m"), round, 2) %>% 
+  mutate_at(vars(matches("calc_height_m")), round, 2) %>% 
   mutate_at(vars(matches("_ha|_m3|_m2")), round, 4)
 
 save_results_access (
@@ -755,7 +767,7 @@ save_results_access (
 ```
 
 
-```{r save_trees_unique_id_long_access_csv, eval = FALSE}
+```{r save_trees_unique_id_long_access_csv, eval = TRUE}
 # volgende functies heb ik zelf geschreven, zitten niet in het package!!!
 save_results_csv (
     results = list(trees_unique_id_long = tree_id_long),
@@ -764,7 +776,7 @@ save_results_csv (
 
 # afgerond voor export naar access
 tree_id_long_round <- tree_id_long %>% 
-  # mutate_at(c("calc_height_m"), round, 2) %>% 
+  mutate_at(c("calc_height_m"), round, 2) %>% 
   mutate_at(vars(matches("_ha|_m3|_m2")), round, 4)
 
 save_results_access (
@@ -779,7 +791,7 @@ save_results_access (
 Direct naar gdrive exporteren (csv): 
 naar **/PRJ_BOSECO_ALGEMEEN/PRJ_BR_AanvraagGegevens/!METADATA-ALL_PLOTS/_tree-level-data/**
 
-```{r save_trees_gdrive, eval = FALSE}
+```{r save_trees_gdrive, eval = TRUE}
 save_results_csv(
     results = list(trees_calc = tree_id_less_var),
     output_dir = path_to_treelevel_gdrive
@@ -840,7 +852,7 @@ stem_id_less_var <- stem_id_less_var %>%
 ```
 
 
-```{r save_stems_access_csv, eval = FALSE}
+```{r save_stems_access_csv, eval = TRUE}
 # volgende functies heb ik zelf geschreven, zitten niet in het package!!!
 save_results_csv (
     results = list(stems_calc = stem_id_less_var),
@@ -849,7 +861,7 @@ save_results_csv (
 
 # afgerond voor export naar access
 stem_id_round <- stem_id_less_var %>% 
-  # mutate_at(c("calc_height_m"), round, 2) %>% 
+  mutate_at(c("calc_height_m"), round, 2) %>% 
   mutate_at(vars(matches("_ha|_m3|_m2")), round, 4)
 
 # save_results_access (
@@ -875,7 +887,7 @@ odbcClose(con)
 Direct naar gdrive exporteren (csv): 
 naar **/PRJ_BOSECO_ALGEMEEN/PRJ_BR_AanvraagGegevens/!METADATA-ALL_PLOTS/_tree-level-data/**
 
-```{r save_stems_gdrive, eval = FALSE}
+```{r save_stems_gdrive, eval = TRUE}
 save_results_csv(
     results = list(stems_calc = stem_id_less_var),
     output_dir = path_to_treelevel_gdrive
