@@ -1,0 +1,1142 @@
+---
+title: "Update forresdat - aanwas op plotniveau"
+subtitle: "Methodiek cfr bosinventaris"
+author: "Anja Leyman"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    keep_md: FALSE
+    number_sections: yes
+    fig_caption: yes
+    code_folding: hide
+    toc: TRUE
+    toc_float:
+      collapsed: yes
+      smooth_scroll: yes
+---
+
+
+```{r Rm, eval = FALSE}
+rm(list=ls())
+```
+
+```{r Setup, include = FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  eval = TRUE,  # FALSE: dan kan ik knitten zonder dat er iets gebeurt
+  message = FALSE,
+  warning = FALSE, 
+  fig.width = 9,
+  fig.align = TRUE)
+
+library(here)
+
+# libraries & invoergegevens & functions
+source(here::here("scripts/Setup.R"))
+
+```
+
+
+```{r Setup2}
+path_to_html_teamdrive <- paste0(path_to_dataverwerking_teamdrive, "25_Overkoepelend")
+```
+
+
+> juiste forrescalc kiezen:   
+(1)  om weg te schrijven naar "main" branch van forresdat => met juiste release van het package: dan `install.packages("forrescalc")`  
+OF
+(2) om weg te schrijven naar "develop" branch van forresdat, dat kan met laatste correcties van forrescalc 
+=> juiste branch selecteren in forrescalc en opnieuw builden 
+
+> (10/3/25: branch 'bugfix' met corr van read_forresdat waarbij we de develop branch kunnen selecteren ipv main)
+
+> (15/12/2025: branch "bugfix_AL2025" => wegschrijven naar branch develop van forresdat)
+
+```{r forrescalc_to_write_to_forresdat_NOG_NIET, eval = FALSE}
+# !!! eerst zeker 'install.packages("forrescalc")
+# zodat forresdat-data goede release krijgt!
+# zie mail 7/10/24 van Els L.
+# soms een andere branch nodig als Els nog iets moet fixen, maar als ik naar forresdat 
+# wil wegschrijven, moet ik officiële versie van forrescalc gebruiken
+
+# install.packages("forrescalc")
+
+```
+
+# Vraagstelling
+DOEL van dit script is om - naar analogie met de bosinventaris - de aanwas op plotniveau te berekenen. 
+
+We hanteren dezelfde methodiek als bij de bosinventaris (zie script "AnalyseDatabank_Dendro_Berekening8_tbl8_Aanwas.Rm")
+
+Volgende **variabelen** worden berekend:   
+
+- v1_LJA
+- LJA_ZonderEA
+- LJA_PairedTrees
+- LJA_NewTrees
+- LJA_EATrees
+- LJA_ETrees
+- LJA_ATrees
+- v2_DeadStanding
+- v3_CutOrFallenTrees
+- v4_CutTrees
+- v5_FallenTrees
+- v6_LJA_netto
+
+Deze analyseset wordt vervolgens ook geëxporteerd (zoals de overige plot-level-data) naar:     
+
+- forresdat-folder als csv (nadien nog te pushen naar github)
+- BR_analysedb.accdb
+- output-folders "_plot-level-data" als csv
+- gdrive-folders "_plot-level-data" als csv
+
+Zoniën blijkt op meerdere vlakken uitzonderingen te bevatten.
+Deze uitzonderingen worden na het inladen van de data gecorrigeerd. 
+
+# Methodiek
+
+## INBO-rapport
+
+[Westra, T., Verschelde, P., Van Calster, H., Lommelen, E., Onkelinx, T., Quataert, P., & Govaere, L. (2015). Opmaak van een analysestramien voor de gegevens van de vlaamse bosinventarisatie. (Rapporten van het Instituut voor Natuur- en Bosonderzoek; Nr. INBO.R.2015.9034827). Instituut voor Natuur- en Bosonderzoek.](https://pureportal.inbo.be/nl/publications/opmaak-van-een-analysestramien-voor-de-gegevens-van-de-vlaamse-bo/)
+
+Zie 6.6.8 Aanwas (p.55)
+
+## Formules
+
+Er bestaan formules voor verschillende types bomen:
+
+- Stationair: S3 of S4
+- Bevorderd: P34
+- Nieuw opgemeten: N3, N4 of N34
+- Geëxploiteerd/afgestorven: EA, EA4 of EA34
+
+
+# Invoer gegevens
+
+```{r results='hold', eval=TRUE}
+path_to_fieldmap_db
+path_to_forresdat_data
+path_to_analysis_set_db
+path_to_plotlevel_csv
+path_to_treelevel_csv
+path_to_output_gdrive
+path_to_meetgegevens
+
+```
+
+```{r load_lkp}
+con <- odbcConnectAccess2007(path_to_fieldmap_db)
+
+  qIndShootCop <- sqlFetch(con, "qIndShootCop", stringsAsFactors = FALSE)
+  # deadw_test <- sqlFetch(con, "Deadwood_3eSET", stringsAsFactors = FALSE)
+  qAliveDead <- sqlFetch(con, "qAliveDead", stringsAsFactors = FALSE)
+  qSpecies <- sqlFetch(con, "qSpecies", stringsAsFactors = FALSE)
+  qDecaystage <- sqlFetch(con, "qdecaystage", stringsAsFactors = FALSE)
+  qIntactSnag <- sqlFetch(con, "qIntactSnag", stringsAsFactors = FALSE)
+  # qVdagnVfm <- sqlFetch(con, "qVdagnVfm", stringsAsFactors = FALSE)
+  
+odbcClose(con)
+
+# 
+qIndShootCop <- qIndShootCop %>% select(ID, ind_sht_cop_txt = Value1)
+qIntactSnag <- qIntactSnag %>% select(ID, intact_snag_txt = Value1)
+qAliveDead <- qAliveDead %>% select(ID, alive_dead_txt = Value1)
+qSpecies <- qSpecies %>% select(ID, name_nl = Value1, name_sc = Value2)
+qDecaystage <- qDecaystage %>% select(ID, decaystage_txt = Value2)
+# qVdagnVfm <- qVdagnVfm %>% select(ID, intact_fragment_txt = Value1)
+
+```
+
+
+Plotinfo inladen: `plottype`, naam `forest_reserve` en info over survey's.
+(plotinfo op gdrive en forresdat: enkel processed plots!)
+
+```{r load_plotinfo, results = 'hide'}
+# mbv forresdat
+# plotinfo <- read_forresdat(file = "plotinfo", root = path_to_forresdat_data)
+# names(plotinfo)
+# ?read_forresdat
+
+# van c-schijf
+    # plotinfo_ <- read.csv2(paste0(path_to_plotlevel_csv, "plotinfo.csv")) %>% 
+    #   select(-1)
+
+# van forresdat
+plotinfo <- read_forresdat_table(
+  tablename = "plotinfo"
+  , git_ref_type = "branch", git_reference = "develop"
+  , join_plotinfo = FALSE
+  , plottype = "all")  # = CP en CA
+
+
+names(plotinfo)
+unique(plotinfo$forest_reserve)
+unique(plotinfo$plottype)
+```
+Standaard wordt enkel processed data ingeladen mbv de load-functies.
+We willen voor onze output ook enkel deze processed data mee.
+
+We gaan verder met `stems_calc` en `trees_wide` zoals aangemaakt in script "MainUpdateForresdat_03_treeniveau.Rmd".
+
+Om te kunnen vergelijken met de aanwasberekeningen uit de VBI, moeten we ook het bole volume (`vol_bole_m3`)
+doorheen de tijd kennen, en niet enkel dbh_mm en volume including crown volume (`vol_tot_m3`).
+
+<!-- Enkel levende en staande, dode bomen -->
+
+```{r trees_wide}
+stems_calc_orig <- read_csv2(paste0(path_to_treelevel_csv, "stems_calc.csv"))
+trees_wide_orig <- read_csv2(paste0(path_to_treelevel_csv, "trees_wide.csv"))
+
+```
+
+
+```{r}
+# kleine check
+stems_calc_orig %>% filter(is.na(calc_height_m)) %>% nrow() == 0
+# t <- stems_calc %>% filter(is.na(calc_height_m))
+```
+
+```{r CheckMissingValues}
+check_species <- sum(is.na(stems_calc_orig$species)) == 0
+check_alive_dead <- sum(is.na(stems_calc_orig$alive_dead)) == 0
+check_v3_Volume_ha <- sum(is.na(stems_calc_orig$vol_bole_m3)) == 0
+check_DateDendro <- sum(is.na(stems_calc_orig$date_dendro)) == 0
+check_calc_height <- sum(is.na(stems_calc_orig$calc_height_m)) == 0
+```
+
+Er zijn geen ontbrekende waarden. 
+
+
+# Aanwas berekening
+
+Opgepast: niet helemaal zelfde als bij VBI:
+
+- kernvlaktes: algemene treshold (levend en dood) van 50 mm, er bestaat geen 
+onderscheid tss S3 en S4
+
+- cirkelplots:
+      - tresholds en straal van A3 afhankelijk van bosreservaat (en periode)
+      - tresholds dode bomen anders dan de levende bomen (in tegenstelling tot de VBI)  
+            => de *dode bomen in de A4 verwijderen met diameter kleiner*
+            *dan de treshold voor de levende bomen* 
+            want anders worden deze als ingroei (en terug afgestorven) beschouwd (N4)
+            (alle smalle dode in A4 verwijderen, weliswaar in year 1 sowieso al verwijderd, 
+            dode bomen maken immers geen aanwas...)
+      - soms doorheen de tijd andere tresholds en/of *andere A3/A4*? 
+            JA, plots 2001-2065: rA3 = 9m en dan 12m, rA4 wel cte gebleven
+            => voor die plots voor de aanwas tss decade 1 en decade 2 de 
+            *bomen uit de tweede opname met diameter kleiner dan de treshold voor *
+            *de levende bomen die tss 9 en 12m liggen verwijderen*,
+            want anders wordt dat als ingroei beschouwd (N3)
+            We nemen in plotinfo de kleinste straal over
+            
+            ? wat met bv. boom van 42 cm op 10m: in year 1 was die boom 39 cm en werd dus 
+            niet opgemeten, maar had - bij zelfde methodiek - wel opgemeten moeten zijn.
+            Hij wordt geklasseerd als N34, want in A3 year 2, MAAR N4 want in A4 year 1
+            Welke exp-factoren gebruiken? 
+            Wordt dit opgelost wanneer we in year 2 alle bomen verwijderen die niet voldoen
+            aan de tresholds en stralen van year 1? 
+            JA, boom van 42 cm op 10 m, wordt als N4 beschouwd (NIET N34)
+            
+
+```{r results = 'hide'}
+names(trees_wide_orig)
+unique(trees_wide_orig$survey_Y1)
+
+# korte check op dubbele species
+trees_wide_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  reframe(n = n()) %>% 
+  filter(n > 1) %>% nrow() == 0
+
+trees_wide_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  reframe(n_species = n_distinct(species)) %>% 
+  filter(n_species > 1) %>% nrow() == 0
+```
+## Afstand 
+
+Om expansiefactor (k3/k4) te kennen, moet o.a. geweten zijn in welke subcircle de boom gelegen is (N4 vs N34)
+
+```{r}
+names(trees_wide_orig)
+
+xy_test <- stems_calc_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  reframe(x_m = mean(x_local),
+          y_m = mean(y_local),
+          x_min = min(x_local),
+          y_min = min(y_local),
+          n_xy = n_distinct(x_local)
+          )
+# xy obv de eerste meting: als toen binnen A3 of A4, dan ook verder ingemeten zou ik denken
+xy <- stems_calc_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  arrange(period) %>% 
+  reframe(x_m = first(x_local),
+          y_m = first(y_local)
+          )
+
+trees_wide <- trees_wide_orig %>% 
+  left_join(xy) %>% 
+  mutate(afstand = (x_m^2 + y_m^2)^0.5) #afstand van boom tot middelpunt van de plot
+
+trees_wide %>% filter(is.na(x_m) | is.na(y_m)) %>% nrow == 0
+
+```
+
+## Meetperiode
+
+We willen aanwas berekenen tussen de laatste twee surveys.
+Voor sommige reservaten is dat tss Y3 en Y4, maar voor andere tss Y2 en Y3 of tss Y1 en Y2.
+
+We maken twee subselecties, bepalen de "period" waarover de aanwas zal berekend worden, 
+passen de kolomnamen aan en koppelen de subsets terug aan elkaar.
+
+Voor forest_reserve "Zoniën KERN_1983" zijn er 4 opnames gebeurd, MAAR standing trees (L+D) 
+in plot 11000 (Zoniën KERN_1983) measured in 1986 and 2000 have a treshold of 30 cm DBH (instead of 5 cm)
+=> ook aanwas tss 2000 en 2010 kan eigenlijk niet berekend worden
+=> n_surveys = 4 NIET meenemen
+
+```{r}
+# tss decade 1 en decade 2
+trees_wide_1 <- trees_wide %>% 
+  filter(n_surveys %in% c(2, 3)) %>% 
+  mutate(
+    # periode = "decade 1-2"
+    year_1 = survey_Y1,
+    year_2 = survey_Y2,
+    status_1 = alive_dead_1,
+    status_2 = alive_dead_2,
+    coppice_1 = ind_sht_cop_1,
+    coppice_2 = ind_sht_cop_2,
+    dbh_1 = dbh_mm_1,# attention: mean dbh for coppice => hoe exp-factor bepalen?
+    dbh_2 = dbh_mm_2,
+    vol_bole_1 = vol_bole_m3_1,
+    vol_bole_2 = vol_bole_m3_2,
+    period = paste0(year_1, "-", year_2),
+    dt = year_2 - year_1
+  ) %>% 
+  select(forest_reserve, plot_id, plottype, period, tree_id, species,
+         contains(c("year", "dt", "status", "coppice", "dbh", "vol", 
+                    "calc_height_m", "afstand")),
+         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3")))
+
+# table(trees_wide_1$forest_reserve, trees_wide_1$plottype)
+table(trees_wide_1$period)
+
+# tss decade 2 en decade 3
+trees_wide_2 <- trees_wide %>% 
+  filter(n_surveys %in% c(3)) %>% 
+  mutate(
+    year_1 = survey_Y2,
+    year_2 = survey_Y3,
+    status_1 = alive_dead_2,
+    status_2 = alive_dead_3,
+    coppice_1 = ind_sht_cop_2,
+    coppice_2 = ind_sht_cop_3,
+    dbh_1 = dbh_mm_2,# attention: mean dbh for coppice => hoe exp-factor bepalen?
+    dbh_2 = dbh_mm_3,
+    vol_bole_1 = vol_bole_m3_2,
+    vol_bole_2 = vol_bole_m3_3,
+    period = paste0(year_1, "-", year_2),
+    dt = year_2 - year_1
+  ) %>% 
+  select(forest_reserve, plot_id, plottype, period, tree_id, species,
+         contains(c("year", "dt", "status", "coppice", "dbh", "vol", 
+                    "calc_height_m", "afstand")),
+         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3")))
+
+# table(trees_wide_2$forest_reserve, trees_wide_2$plottype)
+table(trees_wide_2$period)
+```
+
+```{r}
+nrow(trees_wide_1) == nrow(trees_wide_orig %>% filter(!n_surveys %in% c(1,4)))
+nrow(trees_wide_2) == nrow(trees_wide_orig %>% filter(n_surveys %in% c(3)))
+```
+
+## Plotinfo
+
+Twee dataframes met plotinfo aanmaken: één voor elke meetperiode, want soms gewijzigde A3,
+zie hierna.
+
+```{r check_diff_A3}
+# Is er soms doorheen de tijd een andere straal voor de A3/A4? JA
+CP_diff_A3 <- plotinfo %>% 
+  group_by(forest_reserve, plot_id) %>% 
+  reframe(n_rA3 = n_distinct(r_A3),
+          min_A3 = min(r_A3),
+          max_A3 = max(r_A3),
+          min_A4 = min(r_A4),
+          max_A4 = max(r_A4),
+          n_treshold = n_distinct(dbh_min_a4_alive)) %>% 
+  filter(n_rA3 > 1)
+nrow(CP_diff_A3)
+unique(CP_diff_A3$forest_reserve)
+# 53
+range(CP_diff_A3$plot_id) #  2001-2065
+
+```
+
+```{r check_diff_treshold}
+# Is er soms doorheen de tijd andere tresholds? NEE
+CP_diff_treshold <- plotinfo %>% 
+  group_by(plot_id) %>% 
+  reframe(n_rA3 = n_distinct(r_A3),
+          min_A3 = min(r_A3),
+          max_A3 = max(r_A3),
+          min_A4 = min(r_A4),
+          max_A4 = max(r_A4),
+          n_treshold = n_distinct(dbh_min_a4_alive)) %>% 
+  filter(n_treshold > 1)
+nrow(CP_diff_treshold) == 0
+```
+
+```{r add_plotinfo}
+plotinfo_CP_1 <- plotinfo %>% 
+  filter(plottype == "CP") %>% 
+  group_by(forest_reserve, plot_id) %>% 
+  reframe(r_A3 = min(r_A3),  # voor zonien: in year1 rA3 9m ipv 12m in latere jaren
+          r_A4 = mean(r_A4),
+          dbh_min_a3_alive = mean(dbh_min_a4_alive),
+          dbh_min_a4_alive = mean(dbh_min_a4_alive))
+
+unique(plotinfo_CP_1$r_A3)
+unique(plotinfo_CP_1$r_A4)
+unique(plotinfo_CP_1$dbh_min_a3_alive)
+unique(plotinfo_CP_1$dbh_min_a4_alive)
+
+#
+plotinfo_CP_2 <- plotinfo %>% 
+  filter(plottype == "CP") %>% 
+  group_by(forest_reserve, plot_id) %>% 
+  reframe(r_A3 = max(r_A3),  # voor zonien: in year1 rA3 9m ipv 12m in latere jaren
+          r_A4 = mean(r_A4),
+          dbh_min_a3_alive = mean(dbh_min_a4_alive),
+          dbh_min_a4_alive = mean(dbh_min_a4_alive))
+
+unique(plotinfo_CP_2$r_A3)
+unique(plotinfo_CP_2$r_A4)
+unique(plotinfo_CP_2$dbh_min_a3_alive)
+unique(plotinfo_CP_2$dbh_min_a4_alive)
+
+# r_A3 verschillend? 
+plotinfo_CP_1 %>% filter(forest_reserve == "Zoniën UITBR_1995") %>% select(r_A3) %>% unique()
+plotinfo_CP_2 %>% filter(forest_reserve == "Zoniën UITBR_1995") %>% select(r_A3) %>% unique()
+```
+
+```{r}
+trees_wide_1 <- trees_wide_1 %>% 
+  left_join(plotinfo_CP_1)
+
+trees_wide_2 <- trees_wide_2 %>% 
+  left_join(plotinfo_CP_2)
+
+```
+
+
+## Correctie gewijzigde A3
+
+Aangezien er één reservaat is met een gewijzigde A3 tss decade 1 en 2 (van 9 naar 12m)
+moeten we eerst trees_wide_1 hiervoor aanpassen vooraleer we de twee dataframes terug combineren.
+
+Verwijderen van bomen die in year 2 buiten de A3 van year 1 vallen: enkel voor 
+`r unique(CP_diff_A3$forest_reserve)`
+
+```{r clean_diff_A3}
+# enkel voor aanwas tss decade 1 en 2
+to_delete <- trees_wide_1 %>% 
+  # bomen in year 2 die op een afstand > 9 m liggen en smaller zijn dan 40 cm
+  filter(afstand > r_A3 & dbh_2 < dbh_min_a4_alive & forest_reserve == "Zoniën UITBR_1995")
+
+table(to_delete$forest_reserve, to_delete$status_2)
+  #                    11  12
+  # Zoniën UITBR_1995 227  7
+
+# check year 1: klopt A3?
+trees_wide_1 %>% 
+  filter(afstand > r_A3 & dbh_1 < dbh_min_a4_alive & forest_reserve == "Zoniën UITBR_1995") %>% 
+  nrow() == 0
+
+trees_wide_1_ <- trees_wide_1 %>% 
+  anti_join(to_delete)
+
+nrow(trees_wide_1_) == nrow(trees_wide_1) - nrow(to_delete)
+
+```
+```{r}
+ trees_wide_1 <- trees_wide_1_
+```
+
+
+## Samenvoegen meetperiodes
+
+```{r}
+trees_wide_all <- rbind(trees_wide_1, trees_wide_2)
+
+# enkel bomen die er effectief zijn in die periode (niet in beide periodes missing)
+# (n_surveys = 3, dan kan het zijn dat boom er nog niet was of niet meer)
+trees_wide_all <- trees_wide_all %>% 
+  filter(!(is.na(dbh_1 & is.na(dbh_2))))
+```
+
+```{r}
+# enkel levende bomen uit VBI1 kunnen aanwas maken
+trees_wide_all <- trees_wide_all %>% 
+  filter(status_1 == "11" | is.na(status_1))
+
+# overview
+trees_wide_all %>% group_by(forest_reserve, plottype, r_A3, r_A4, period) %>% 
+  reframe(n_plots = n_distinct(plot_id)) %>% DT::datatable()
+```
+
+```{r}
+trees_wide_all <- trees_wide_all %>% 
+  mutate(perimeter_1 = dbh_1 * pi/10, # in cm cfr VBI
+         perimeter_2 = dbh_2 * pi/10)
+```
+
+
+## Correctie lagere treshold dode bomen
+
+Nu kunnen we in de gecombineerde dataframe de smalle dode bomen in de A4 verwijderen.
+
+
+```{r clean_dead_trees_A4}
+# verwijderen van bomen die in year 2 buiten de A3 van year 1 vallen
+      # voor dode bomen in year 2, want geen dode bomen meegenomen van year 1
+#
+to_delete <- trees_wide_all %>% 
+  # smalle dode bomen in year 2 (tss 10 en 40 cm dbh) wegfilteren
+  filter(status_2 == 12 & afstand > r_A3 & dbh_2 < dbh_min_a4_alive) 
+
+table(to_delete$forest_reserve, to_delete$status_2)
+  #                   12
+  # Bos Terrijst      214
+  # Everzwijnbad       85
+  # Heirnisse         501
+  # Jansheideberg      75
+  # Muizenbos         156
+  # Pruikemakers       58
+  # Sevendonck        187
+  # Wijnendalebos     237
+  # Zoniën KERN_1983   15
+  # Zoniën UITBR_1995 111
+
+# check year 1: klopt het dat er geen smalle bomen buiten A3 liggen (enkel levende in yr 1) 
+trees_wide_all %>% 
+  filter(afstand > r_A3 & dbh_1 < dbh_min_a4_alive) %>% 
+  nrow() == 0
+
+trees_wide_all_ <- trees_wide_all %>% 
+  anti_join(to_delete)
+
+nrow(trees_wide_all_) == nrow(trees_wide_all) - nrow(to_delete)
+
+```
+```{r}
+ trees_wide_all <- trees_wide_all_
+```
+
+
+# Tree types
+
+**Type boom** volgens tabel 65 van rapport 2de VBI (Wouters et al.) 
+
+- S3: stationair in A3 (boom 2x opgemeten in A3, in beide periodes)
+- S4: stationair in A4 (boom 2x opgemeten in A4, in beide periodes)
+- P34: promotie van A3 naar A4 (boom opgemeten in A3 in year 1 en A4 in year 2)
+- D34: degradatie van A4 naar A3 (meetfout)
+- N3: nieuwe boom in A3 (boom binnengekomen in A3 in year 2 en in A3 opgemeten)
+- N4: nieuwe boom in A4 (boom binnengekomen in A4 in year 2 en in A4 opgemeten)
+- N34: nieuwe boom in A3 vervolgens A4 (boom binnengekomen in A3 in year 2 en in A4
+opgemeten)
+- EA3(4): boom uit A3 in year 1 afgestorven/geëxploiteerd (mogelijks in A4 cirkel bij exploitatie/afsterven)
+- EA4: boom uit A4 in year 1 afgestorven/geëxploiteerd
+
+    D34 EA3(4)    EA4     N3    N34     N4    P34     S3     S4 
+     51  15814   1006  12092      5   2128   2328  48446  20620 
+
+```{r treetype_CP}
+trees_wide_CP <- trees_wide_all %>% 
+  filter(plottype == "CP") %>% 
+  # zdd straks kan gecombineerd worden met _CA
+  mutate(dbh_min_core_area = NA, 
+         dbh_min_core_area_dead = NA)
+# dode bomen wegfilteren zdd zelfde treshold als levende bomen
+# NIET NODIG, want we nemen enkel bomen mee die in year 1 levend waren
+# trees_wide_CP <- trees_wide_CP %>% 
+#   filter(!(status_2 == 12 & afstand < ))
+
+# tree type
+trees_wide_CP$tree_type<-ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1< trees_wide_CP$dbh_min_a4_alive & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2< trees_wide_CP$dbh_min_a4_alive, "S3", #stationair in A3
+
+                                   ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1>= trees_wide_CP$dbh_min_a4_alive & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2>= trees_wide_CP$dbh_min_a4_alive, "S4", #stationair in A4
+
+                                          ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1< trees_wide_CP$dbh_min_a4_alive & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2>= trees_wide_CP$dbh_min_a4_alive, "P34", #promotie van A3 naar A4
+
+                                                 ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1>= trees_wide_CP$dbh_min_a4_alive & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2< trees_wide_CP$dbh_min_a4_alive, "D34", #degradatie van A4 naar A3 (meetfout)
+
+                                                        ifelse(is.na(trees_wide_CP$dbh_1) & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2< trees_wide_CP$dbh_min_a4_alive, "N3", #nieuwe boom in A3
+
+                                                               ifelse(is.na(trees_wide_CP$dbh_1) & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2>= trees_wide_CP$dbh_min_a4_alive & trees_wide_CP$afstand>trees_wide_CP$r_A3, "N4", #nieuwe boom in A4
+
+                                                                      ifelse(is.na(trees_wide_CP$dbh_1) & !is.na(trees_wide_CP$dbh_2) & trees_wide_CP$dbh_2>= trees_wide_CP$dbh_min_a4_alive & trees_wide_CP$afstand<=trees_wide_CP$r_A3, "N34", #nieuwe boom in A3 vervolgens A4
+
+                                                                             ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1< trees_wide_CP$dbh_min_a4_alive & is.na(trees_wide_CP$dbh_2),"EA3(4)", #boom uit A3 afgestorven/geëxploiteerd (mogelijks in A4 cirkel bij exploitatie/afsterven)
+
+                                                                                    ifelse(!is.na(trees_wide_CP$dbh_1) & trees_wide_CP$dbh_1>= trees_wide_CP$dbh_min_a4_alive & is.na(trees_wide_CP$dbh_2),"EA4"    ##boom uit A4 afgestorven/geëxploiteerd
+
+                                                                                           ,"Overige"
+
+                                                                                    )))))))))
+
+table(trees_wide_CP$tree_type)
+#     D34 EA3(4)    EA4     N3    N34     N4    P34     S3     S4 
+#      2   2613    463   1818     99   1376    496  15578   8873 
+
+```
+
+```{r treetype_CA}
+trees_wide_CA <- trees_wide_all %>% 
+  filter(plottype ==  "CA") %>% 
+  left_join(plotinfo %>% select(plot_id, dbh_min_core_area, dbh_min_core_area_dead))
+table(trees_wide_CA$dbh_min_core_area, trees_wide_CA$dbh_min_core_area_dead)
+# voor CA hebben dead en alive zelfde treshold
+
+trees_wide_CA$tree_type<-ifelse(!is.na(trees_wide_CA$dbh_1) & !is.na(trees_wide_CA$dbh_2), "S", #stationair 
+                                ifelse(is.na(trees_wide_CA$dbh_1) & !is.na(trees_wide_CA$dbh_2), "N", #nieuwe boom
+                                       ifelse(!is.na(trees_wide_CA$dbh_1) & is.na(trees_wide_CA$dbh_2),"EA", #boom afgestorven/geëxploiteerd
+                                              "Overige"
+                                              )))
+
+table(trees_wide_CA$tree_type)
+ #   EA     N     S 
+ # 6159  6744 33822 
+```
+
+```{r combine}
+trees_wide_def <- rbind(trees_wide_CP, trees_wide_CA)
+```
+
+
+## Groeifunctie
+
+Functie voor fitten van model die groei voorspelt per jaar in functie van initiële grootte
+
+```{r}
+My.Growth<-function(TreeSize,GrowthTree){
+  TreeSize_2<-TreeSize^2
+  modelInput<-data.frame(GrowthTree,TreeSize,TreeSize_2)
+  if (sum(!is.na(GrowthTree))>10){
+    model<-lm(data=modelInput,GrowthTree~TreeSize+TreeSize_2)
+    summary<-summary(model)
+    parameters<-list(a=summary$coefficients ["(Intercept)","Estimate"],
+                     b=summary$coefficients ["TreeSize","Estimate"],
+                     c=summary$coefficients ["TreeSize_2","Estimate"])
+  }
+  else {
+    parameters<-list(a=NA,b=NA,c=NA)
+  }
+  parameters
+}
+
+```
+
+
+Schatten van het volume afgestorven/geëxploiteerde bomen. 
+
+Hierbij veronderstellen we dat een boom afsterft/wordt geëxploiteerd op een tijdstip 
+in het midden van beide inventarisatieperiodes. 
+De perimeter en volume op dit tijdstip schatten we aan de hand van groeimodellen.
+
+```{r}
+### toename omtrek/volume per jaar en verschil hoogte tussen
+
+trees_wide_def$PerimeterGrowth<-(trees_wide_def$perimeter_2 - trees_wide_def$perimeter_1)/(trees_wide_def$dt)
+
+trees_wide_def$VolumeGrowth<-(trees_wide_def$vol_bole_2 - trees_wide_def$vol_bole_1)/(trees_wide_def$dt)
+
+trees_wide_def$HeightDifference<-(trees_wide_def$calc_height_2 - trees_wide_def$calc_height_1)
+```
+
+Per boomsoort fitten we een model: GroeiPerJaar ~ a + b * Boomgrootte_1 + c * (Boomgrootte_1)^2
+
+Zowel voor volume (m3) als voor perimeter (cm)
+
+```{r}
+####
+
+growthPerSp<-ddply(trees_wide_def,.(species),summarize,
+                   PerimeterGrowthMean=mean(PerimeterGrowth,na.rm=TRUE),
+                   PerimeterGrowthVar=var(PerimeterGrowth,na.rm=TRUE),
+                   VolumeGrowthMean=mean(VolumeGrowth,na.rm=TRUE),
+                   VolumeGrowthVar=var(VolumeGrowth,na.rm=TRUE),
+                   a_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$a,
+                   b_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$b,
+                   c_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$c,
+                   a_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$a,
+                   b_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$b,
+                   c_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$c,
+                   NbPairedTrees=sum(!is.na(VolumeGrowth)),
+                   NbTrees=length(species),
+                   NbTrees_1=sum(!is.na(dbh_1)),
+                   NbTrees_2=sum(!is.na(dbh_2))
+)
+
+#### ook model fitten voor alle bomen samen
+
+growthOverallVol<-My.Growth(TreeSize=trees_wide_def$vol_bole_1,GrowthTree = trees_wide_def$VolumeGrowth)
+
+growthOverallPer<-My.Growth(TreeSize=trees_wide_def$perimeter_1,GrowthTree = trees_wide_def$PerimeterGrowth)
+
+#### indien onvoldoende gekoppelde bomen (20) voor bepaalde boomsoort is groeimodel weinig betrouwbaar --> we nemen dan het globale groeimodel voor alle boomsoorten
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$a_Vol<-growthOverallVol$a
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$b_Vol<-growthOverallVol$b
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$c_Vol<-growthOverallVol$c
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$a_Per<-growthOverallPer$a
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$b_Per<-growthOverallPer$b
+
+growthPerSp[growthPerSp$NbPairedTrees<20,]$c_Per<-growthOverallPer$c
+```
+
+Mediaan en gemiddelde van hoogteverschil tussen gepaarde bomen - per plot (en uitgedrukt als gemiddelde groei per jaar)
+
+```{r}
+#### 
+heightDifference<-ddply(trees_wide_def,.(plot_id),summarize,
+                        differenceMedian=(median(HeightDifference,na.rm=TRUE))/dt[1],
+                        differenceMean=(mean(HeightDifference,na.rm=TRUE))/dt[1],
+                        nbPairedTrees=sum(!is.na(HeightDifference)))
+
+#### mediaan van hoogteverschil van alle gepaarde bomen
+difMedianAll<-median(trees_wide_def$HeightDifference/(trees_wide_def$dt),na.rm=TRUE)
+
+# als hoogteverschil per plot niet gekend is, dan mediaan van alle hoogteverschillen over all eplots heen nemen
+heightDifference[is.na(heightDifference$differenceMedian),]$differenceMedian<-difMedianAll
+
+```
+
+Berekening van het geschatte grootte van afgestorven of geëxploiteerde bomen op het 
+moment van afsterven/exploitatie. 
+Voor dit laatste nemen we het tijdstip in het midden tussen beide opnamejaren.
+
+```{r}
+#### 
+trees_wide_def2<-merge(trees_wide_def,growthPerSp[,c("species","a_Vol","b_Vol","c_Vol","a_Per","b_Per","c_Per")],by="species",all.x=TRUE)
+
+# geschat volume (van dode of geëxploiteerde boom die nu niet meer recht staat/gekoppeld kan worden)
+trees_wide_def2 %>% filter(is.na(year_1)) %>% nrow() == 0
+
+trees_wide_def2$DateDendroVBI1<-ifelse(is.na(trees_wide_def2$DateDendroVBI1),1998,trees_wide_def2$DateDendroVBI1)
+
+trees_wide_def2$vol_bole_2<-ifelse(is.na(trees_wide_def2$vol_bole_2),
+
+                                      trees_wide_def2$vol_bole_1 +
+
+                                        (trees_wide_def2$a_Vol + trees_wide_def2$b_Vol*trees_wide_def2$vol_bole_1+ trees_wide_def2$c_Vol*(trees_wide_def2$vol_bole_1^2))  # geschatte jaarlijkse volumetoename
+
+                                      * trees_wide_def2$dt/2 #geschatte periode van afsterven
+
+                                      ,trees_wide_def2$vol_bole_2)
+
+
+# geschatte perimeter (idem als bij geschat volume)
+trees_wide_def2$perimeter_2<-ifelse(is.na(trees_wide_def2$perimeter_2),
+
+                                            trees_wide_def2$perimeter_1 +
+
+                                              (trees_wide_def2$a_Per + trees_wide_def2$b_Per*trees_wide_def2$perimeter_1+ trees_wide_def2$c_Per*(trees_wide_def2$perimeter_1^2))  # geschatte jaarlijkse Perimeter_cmtoename
+
+                                            * trees_wide_def2$dt/2 #geschatte periode van afsterven
+
+                                            ,trees_wide_def2$perimeter_2)
+
+names(trees_wide_def2)
+trees<-trees_wide_def[,c("IDPlots","species","Species","TreeType","perimeter_1","Height_mVBI1","vol_bole_1","perimeter_2","Height_mVBI2","vol_bole_2","DateDendroVBI1","DateDendroVBI2","StatusTreeCodeVBI2", "DiamClass", "DiamClassLarge")]
+
+trees$dt<-trees$DateDendroVBI2-trees$DateDendroVBI1
+
+trees<-merge(trees,heightDifference,by="IDPlots",all.x=TRUE)
+```
+
+## Aanwas
+
+Aanwas obv vol_bole_m3 & enkel levende bomen in year_1
+
+
+```{r}
+trees_wide_def_ <- trees_wide_def %>% 
+  mutate()
+  
+```
+
+
+
+
+
+
+
+
+# Omzetting naar plotniveau
+
+Vertrekkende van *stems_calc*
+
+Onderscheid levende en dode volumes/biomassa per hectare
+
+```{r plotniveau, results='hide'}
+colnames(trees_standing8)
+
+plot_level0 <- trees_standing8 %>%
+  dplyr::group_by(plot_id, period) %>%   
+  dplyr::summarise(    
+            # vol_bole_m3_ha_all = sum(vol_bole_m3*Fext_Ha, na.rm = TRUE),
+            vol_bole_m3_ha_alive = 
+              sum(vol_bole_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_large_branches_m3_ha_alive = 
+              sum(vol_large_branches_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_stump_m3_ha_alive = 
+              sum(vol_stump_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_top_m3_ha_alive = 
+              sum(vol_top_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_agb_m3_ha_alive = 
+              sum(vol_tot_standing_agb_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_bgb_m3_ha_alive = 
+              sum(vol_tot_standing_bgb_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+
+            biomass_standing_agb_t_ha_alive = 
+              sum(biomass_standing_agb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_bgb_t_ha_alive = 
+              sum(biomass_standing_bgb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_t_ha_alive = 
+              sum(total_biomass_standing_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            
+            carbon_standing_agb_t_ha_alive = 
+              sum(carbon_standing_agb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_bgb_t_ha_alive = 
+              sum(carbon_standing_bgb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_t_ha_alive = 
+              sum(total_carbon_standing_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            
+            # DEAD
+            vol_bole_m3_ha_dead = 
+              sum(vol_bole_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_large_branches_m3_ha_dead = 
+              sum(vol_large_branches_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_stump_m3_ha_dead = 
+              sum(vol_stump_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_top_m3_ha_dead = 
+              sum(vol_top_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_agb_m3_ha_dead = 
+              sum(vol_tot_standing_agb_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_bgb_m3_ha_dead = 
+              sum(vol_tot_standing_bgb_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+
+            biomass_standing_agb_t_ha_dead = 
+              sum(biomass_standing_agb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_bgb_t_ha_dead = 
+              sum(biomass_standing_bgb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_t_ha_dead = 
+              sum(total_biomass_standing_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            
+            carbon_standing_agb_t_ha_dead = 
+              sum(carbon_standing_agb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_bgb_t_ha_dead = 
+              sum(carbon_standing_bgb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_t_ha_dead = 
+              sum(total_carbon_standing_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE)
+            ) %>%
+  dplyr::ungroup() 
+
+```
+
+
+### Toevoegen van plots zonder biomass
+
+Aan de lijst van plots mét bomen moeten de plots zonder bomen (volume = 0) toegevoegd worden, 
+die behoren tot productief bos (geen open ruimtes).
+Dit zijn kapvlaktes of bestanden met enkel verjonging (bomen met diameter < 5 cm).
+
+Deze plots leiden we af van `plotinfo`.
+Op dit moment is dat enkel plot 475, periode 1.
+
+<br>
+
+```{r bosplots_zonder_volume, results='hide'}
+names(plotinfo)
+names(plot_level0)
+
+zero_volume <- plot_level0 %>% 
+  # full_join met alle plots, want plot_level0 bevat enkel staande bomen 
+  full_join(plotinfo %>% select(plot_id, period
+                                , survey_trees, year_dendro, data_processed)
+            , by = c("plot_id", "period")) %>% 
+  filter(is.na(biomass_standing_agb_t_ha_alive) & survey_trees == TRUE & data_processed == TRUE) 
+  # als is.na(biomass_standing_agb_t_ha_alive), dan ook is.na(biomass_standing_agb_t_ha_dead)
+  # dus hier geen staande bomen (dood of levend)
+
+nrow(zero_volume) == 14
+# plot 475 periode 1: geen bomen
+# 13 plots Ename (13xx)
+
+
+# OPGEPAST: ENKEL DE BOSPLOTS, NIET DE OPEN RUIMTES! --------------
+# datapackage <- read_forresdat(git_ref_type = "branch", git_reference = "develop")
+# open_area <- get_open_area(datapackage)
+# # filtert op geen staande bomen, geen liggend dood hout en geen verjonging
+# nrow(open_area) == 8
+
+zero_volume_bosplots <- zero_volume %>% 
+  filter(plot_id == 475)
+nrow(zero_volume_bosplots) == 1
+zero_volume_bosplots
+# plot 475 periode 1
+```
+
+```{r add_zero_volume_bosplots, results='hide'}
+# enkel plot 475, periode 1, zonder reg
+colnames(plot_level0);colnames(zero_volume_bosplots)
+
+# meerdere kolommmen allemaal 0 toekennen
+colnames(plot_level0)
+
+biomass_columns <- colnames(plot_level0[3:26])
+zero_volume_bosplots[biomass_columns] <- 0
+
+names(zero_volume_bosplots); names(plot_level0)
+
+# combine
+plot_level1 <- rbind(plot_level0, zero_volume_bosplots %>% 
+                            select(-survey_trees, -year_dendro, -data_processed))
+# 2009
+# 2062 (1 meer dan 2061 - OK)
+
+```
+
+## Omzetting naar plot-species-niveau
+
+Vertrekkende van *stems_calc*, cfr plot_level0
+
+Onderscheid levende en dode volumes/biomassa per hectare
+
+```{r plot_speciesniveau, results='hide'}
+colnames(trees_standing8)
+
+plot_specieslevel_0 <- trees_standing8 %>%
+  dplyr::group_by(plot_id, period, species) %>%   
+  dplyr::summarise(    
+            # vol_bole_m3_ha_all = sum(vol_bole_m3*Fext_Ha, na.rm = TRUE),
+            vol_bole_m3_ha_alive = 
+              sum(vol_bole_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_large_branches_m3_ha_alive = 
+              sum(vol_large_branches_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_stump_m3_ha_alive = 
+              sum(vol_stump_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_top_m3_ha_alive = 
+              sum(vol_top_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_agb_m3_ha_alive = 
+              sum(vol_tot_standing_agb_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_bgb_m3_ha_alive = 
+              sum(vol_tot_standing_bgb_m3*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+
+            biomass_standing_agb_t_ha_alive = 
+              sum(biomass_standing_agb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_bgb_t_ha_alive = 
+              sum(biomass_standing_bgb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_t_ha_alive = 
+              sum(total_biomass_standing_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            
+            carbon_standing_agb_t_ha_alive = 
+              sum(carbon_standing_agb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_bgb_t_ha_alive = 
+              sum(carbon_standing_bgb_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_t_ha_alive = 
+              sum(total_carbon_standing_t*(alive_dead == 11)/plotarea_ha, na.rm = TRUE),
+            
+            # DEAD
+            vol_bole_m3_ha_dead = 
+              sum(vol_bole_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_large_branches_m3_ha_dead = 
+              sum(vol_large_branches_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_stump_m3_ha_dead = 
+              sum(vol_stump_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_top_m3_ha_dead = 
+              sum(vol_top_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_agb_m3_ha_dead = 
+              sum(vol_tot_standing_agb_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            vol_tot_standing_bgb_m3_ha_dead = 
+              sum(vol_tot_standing_bgb_m3*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+
+            biomass_standing_agb_t_ha_dead = 
+              sum(biomass_standing_agb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_bgb_t_ha_dead = 
+              sum(biomass_standing_bgb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            biomass_standing_t_ha_dead = 
+              sum(total_biomass_standing_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            
+            carbon_standing_agb_t_ha_dead = 
+              sum(carbon_standing_agb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_bgb_t_ha_dead = 
+              sum(carbon_standing_bgb_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE),
+            carbon_standing_t_ha_dead = 
+              sum(total_carbon_standing_t*(alive_dead == 12)/plotarea_ha, na.rm = TRUE)
+            ) %>%
+  dplyr::ungroup() 
+
+```
+
+
+### Toevoegen van plots zonder biomass
+
+Aan de lijst van plots mét bomen moeten de plots zonder bomen (volume = 0) toegevoegd worden, 
+die behoren tot productief bos (geen open ruimtes).
+Dit zijn kapvlaktes of bestanden met enkel verjonging (bomen met diameter < 5 cm).
+
+Deze plots leiden we af van `plotinfo`.
+Op dit moment is dat enkel plot 475, periode 1.
+
+<br>
+
+```{r results='hide'}
+names(plotinfo)
+names(plot_specieslevel_0)
+names(zero_volume_bosplots)
+zero_volume_bosplots$species <- NA
+
+# combine
+plot_specieslevel_1 <- rbind(plot_specieslevel_0
+                          , zero_volume_bosplots %>% 
+                            select(-survey_trees, -year_dendro, -data_processed))
+# 9710 (1 meer dan 9709 - OK)
+
+```
+
+# Finale analyseset
+
+Op plotniveau en op plot-soortniveau.
+
+```{r results='hide'}
+carbon_by_plot <- plot_level2 %>% 
+  select(-survey_deadw, -survey_lis) %>% 
+  left_join(plotinfo %>% select(plottype, plot_id, year = year_dendro, period)) %>% 
+  select(plottype, plot_id, year, period, everything())
+
+names(carbon_by_plot)
+```
+
+```{r}
+carbon_by_plot_species <- plot_specieslevel_3 %>% 
+  select(-survey_deadw, -survey_lis) %>% 
+  left_join(plotinfo %>% select(plottype, plot_id, year = year_dendro, period)) %>% 
+  select(plottype, plot_id, year, period, everything())
+
+names(carbon_by_plot_species)
+```
+
+
+# Export plot(-species)-level-data
+
+carbon_by_plot en carbon_by_plot_species
+
+**!!!! ENKEL PLOTS EXPORTEREN WAARVAN DATA PROCESSED ZIJN!!**
+Is standaard parameter bij inladen dendro-data 
+
+```{r new_list_carbon_plot}
+# opnieuw list van maken om te exporteren en plotinfo aan te koppelen
+carbon <- list(
+      carbon_by_plot = carbon_by_plot
+      , carbon_by_plot_species = carbon_by_plot_species
+    )
+```
+
+```{r join_plottype_surveynr_BR_plot}
+carbon_plotinfo <- lapply(carbon
+                          , function(x) left_join(x, 
+                                                  plotinfo %>% 
+                                                    select(plot_id, forest_reserve,
+                                                           period, survey_number)
+                                                  , by = c("plot_id", "period")))
+# lapply: same function over all elements of the list
+```
+
+```{r save_carbon_plot_git, eval = FALSE}
+# geen plotinfo naar git
+save_results_forresdat(
+  results = carbon,
+  repo_path = path_to_git_forresdat,
+  metadata_path = paste0(path_to_metadata, "_metadata_plotlevel_results_dendro.xlsx"),
+  push = FALSE,
+  strict = TRUE,
+  branch = "develop"
+)
+
+```
+
+
+```{r save_carbon_plot_access_csv, eval = FALSE}
+# hier wel plotinfo (plottype, BR, surveynr mee wegschrijven)
+
+# volgende functie heb ik zelf geschreven, zit niet in het package!
+save_results_csv(
+    results = carbon_plotinfo,
+    output_dir = path_to_plotlevel_csv
+    )
+
+# afgerond voor export naar access
+carbon_round <- carbon_plotinfo %>% 
+  lapply(., function(x) round_df(x, 2))   # forestmangr
+
+save_results_access(
+  results = carbon_round,
+  database = path_to_analysis_set_db,
+  remove_tables = TRUE
+  )
+```
+
+Direct naar gdrive exporteren (csv): 
+naar **/PRJ_BOSECO_ALGEMEEN/PRJ_BR_AanvraagGegevens/00_METADATA-ALL_PLOTS/_plot-level-data/**
+
+```{r save_carbon_plot_gdrive, eval = FALSE}
+save_results_csv(
+    results = carbon_plotinfo,
+    output_dir = path_to_plotlevel_gdrive
+    )
+
+```
+**Na update van forresdat, project "forresdat" openen en alles naar de cloud pushen**
+**Eventueel ook access op gdrive plaatsen**
+
+
+# Overview bosreservaten
+
+```{r }
+carbon_plotinfo[[1]] %>% 
+  group_by(forest_reserve, plottype, period, survey_number) %>% 
+  summarize(n = n()) %>% 
+  ungroup() %>% 
+  DT :: datatable(filter = 'top', options = list(dom = 'tip'),rownames = FALSE)
+
+```
+
+
+# Copy html to teamdrive
+
+Na knitting - manueel
+
+```{r eval = FALSE}
+# Specify the path of the file you want to copy
+source_file <- here::here(paste0("Scripts/OpbouwDatabank/Main_UpdateForresdat_06_volume_tree_parts_carbon_stock.html"))
+
+# Specify the destination directory where you want to copy the file
+destination_dir <- path_to_html_teamdrive
+
+# Copy the file to the destination directory
+file.copy(from = source_file, to = destination_dir, overwrite = TRUE)
+# ? file.copy
+```
