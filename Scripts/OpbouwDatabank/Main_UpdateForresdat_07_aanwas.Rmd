@@ -239,6 +239,10 @@ onderscheid tss S3 en S4
             JA, boom van 42 cm op 10 m, wordt als N4 beschouwd (NIET N34)
             
 
+Omdat de tree types bij CP's en CA's anders zijn, is het duidelijker om de aanwasberekening 
+voor beide plottypes apart te berekenen, en pas op einde beide dataframes weer samen te voegen.
+
+
 ```{r results = 'hide'}
 names(trees_wide_orig)
 unique(trees_wide_orig$survey_Y1)
@@ -254,36 +258,7 @@ trees_wide_orig %>%
   reframe(n_species = n_distinct(species)) %>% 
   filter(n_species > 1) %>% nrow() == 0
 ```
-## Afstand 
 
-Om expansiefactor (k3/k4) te kennen, moet o.a. geweten zijn in welke subcircle de boom gelegen is (N4 vs N34)
-
-```{r}
-names(trees_wide_orig)
-
-xy_test <- stems_calc_orig %>% 
-  group_by(plot_id, tree_id) %>% 
-  reframe(x_m = mean(x_local),
-          y_m = mean(y_local),
-          x_min = min(x_local),
-          y_min = min(y_local),
-          n_xy = n_distinct(x_local)
-          )
-# xy obv de eerste meting: als toen binnen A3 of A4, dan ook verder ingemeten zou ik denken
-xy <- stems_calc_orig %>% 
-  group_by(plot_id, tree_id) %>% 
-  arrange(period) %>% 
-  reframe(x_m = first(x_local),
-          y_m = first(y_local)
-          )
-
-trees_wide <- trees_wide_orig %>% 
-  left_join(xy) %>% 
-  mutate(afstand = (x_m^2 + y_m^2)^0.5) #afstand van boom tot middelpunt van de plot
-
-trees_wide %>% filter(is.na(x_m) | is.na(y_m)) %>% nrow == 0
-
-```
 
 ## Meetperiode
 
@@ -300,7 +275,7 @@ in plot 11000 (Zoniën KERN_1983) measured in 1986 and 2000 have a treshold of 3
 
 ```{r}
 # tss decade 1 en decade 2
-trees_wide_1 <- trees_wide %>% 
+trees_wide_1 <- trees_wide_orig %>% 
   filter(n_surveys %in% c(2, 3)) %>% 
   mutate(
     # periode = "decade 1-2"
@@ -314,19 +289,21 @@ trees_wide_1 <- trees_wide %>%
     dbh_2 = dbh_mm_2,
     vol_bole_1 = vol_bole_m3_1,
     vol_bole_2 = vol_bole_m3_2,
+    calc_height_1 = calc_height_m_1,
+    calc_height_2 = calc_height_m_2,
     period = paste0(year_1, "-", year_2),
     dt = year_2 - year_1
   ) %>% 
   select(forest_reserve, plot_id, plottype, period, tree_id, species,
          contains(c("year", "dt", "status", "coppice", "dbh", "vol", 
-                    "calc_height_m", "afstand")),
-         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3")))
+                    "calc_height", "afstand")),
+         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3", "calc_height_m")))
 
 # table(trees_wide_1$forest_reserve, trees_wide_1$plottype)
 table(trees_wide_1$period)
 
 # tss decade 2 en decade 3
-trees_wide_2 <- trees_wide %>% 
+trees_wide_2 <- trees_wide_orig %>% 
   filter(n_surveys %in% c(3)) %>% 
   mutate(
     year_1 = survey_Y2,
@@ -339,13 +316,15 @@ trees_wide_2 <- trees_wide %>%
     dbh_2 = dbh_mm_3,
     vol_bole_1 = vol_bole_m3_2,
     vol_bole_2 = vol_bole_m3_3,
+    calc_height_1 = calc_height_m_2,
+    calc_height_2 = calc_height_m_3,
     period = paste0(year_1, "-", year_2),
     dt = year_2 - year_1
   ) %>% 
   select(forest_reserve, plot_id, plottype, period, tree_id, species,
          contains(c("year", "dt", "status", "coppice", "dbh", "vol", 
-                    "calc_height_m", "afstand")),
-         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3")))
+                    "calc_height", "afstand")),
+         -contains(c("vol_bole_m3", "dbh_mm", "vol_tot_m3", "calc_height_m")))
 
 # table(trees_wide_2$forest_reserve, trees_wide_2$plottype)
 table(trees_wide_2$period)
@@ -355,6 +334,7 @@ table(trees_wide_2$period)
 nrow(trees_wide_1) == nrow(trees_wide_orig %>% filter(!n_surveys %in% c(1,4)))
 nrow(trees_wide_2) == nrow(trees_wide_orig %>% filter(n_surveys %in% c(3)))
 ```
+
 
 ## Plotinfo
 
@@ -436,78 +416,136 @@ trees_wide_2 <- trees_wide_2 %>%
 ```
 
 
-## Correctie gewijzigde A3
-
-Aangezien er één reservaat is met een gewijzigde A3 tss decade 1 en 2 (van 9 naar 12m)
-moeten we eerst trees_wide_1 hiervoor aanpassen vooraleer we de twee dataframes terug combineren.
-
-Verwijderen van bomen die in year 2 buiten de A3 van year 1 vallen: enkel voor 
-`r unique(CP_diff_A3$forest_reserve)`
-
-```{r clean_diff_A3}
-# enkel voor aanwas tss decade 1 en 2
-to_delete <- trees_wide_1 %>% 
-  # bomen in year 2 die op een afstand > 9 m liggen en smaller zijn dan 40 cm
-  filter(afstand > r_A3 & dbh_2 < dbh_min_a4_alive & forest_reserve == "Zoniën UITBR_1995")
-
-table(to_delete$forest_reserve, to_delete$status_2)
-  #                    11  12
-  # Zoniën UITBR_1995 227  7
-
-# check year 1: klopt A3?
-trees_wide_1 %>% 
-  filter(afstand > r_A3 & dbh_1 < dbh_min_a4_alive & forest_reserve == "Zoniën UITBR_1995") %>% 
-  nrow() == 0
-
-trees_wide_1_ <- trees_wide_1 %>% 
-  anti_join(to_delete)
-
-nrow(trees_wide_1_) == nrow(trees_wide_1) - nrow(to_delete)
-
-```
-```{r}
- trees_wide_1 <- trees_wide_1_
-```
-
-
 ## Samenvoegen meetperiodes
 
 ```{r}
-trees_wide_all <- rbind(trees_wide_1, trees_wide_2)
+trees_wide <- rbind(trees_wide_1, trees_wide_2)
 
 # enkel bomen die er effectief zijn in die periode (niet in beide periodes missing)
 # (n_surveys = 3, dan kan het zijn dat boom er nog niet was of niet meer)
-trees_wide_all <- trees_wide_all %>% 
+trees_wide <- trees_wide %>% 
   filter(!(is.na(dbh_1 & is.na(dbh_2))))
 ```
 
 ```{r}
 # enkel levende bomen uit VBI1 kunnen aanwas maken
-trees_wide_all <- trees_wide_all %>% 
+trees_wide <- trees_wide %>% 
   filter(status_1 == "11" | is.na(status_1))
 
 # overview
-trees_wide_all %>% group_by(forest_reserve, plottype, r_A3, r_A4, period) %>% 
+trees_wide %>% group_by(forest_reserve, plottype, period) %>% 
   reframe(n_plots = n_distinct(plot_id)) %>% DT::datatable()
 ```
 
 ```{r}
-trees_wide_all <- trees_wide_all %>% 
+trees_wide <- trees_wide %>% 
   mutate(perimeter_1 = dbh_1 * pi/10, # in cm cfr VBI
          perimeter_2 = dbh_2 * pi/10)
 ```
 
 
-## Correctie lagere treshold dode bomen
+## Opsplitsen obv plottype
 
-Nu kunnen we in de gecombineerde dataframe de smalle dode bomen in de A4 verwijderen.
+```{r}
+trees_wide_CP <- trees_wide %>% 
+  filter(plottype == "CP")
+
+trees_wide_CA <- trees_wide %>% 
+  filter(plottype == "CA") %>% 
+  left_join(plotinfo %>% select(plot_id, dbh_min_core_area, dbh_min_core_area_dead))
+
+nrow(trees_wide_CP) + nrow(trees_wide_CA) ==  nrow(trees_wide)
+```
+
+
+## Afstand (CP)
+
+Om expansiefactor (k3/k4) te kennen, moet o.a. geweten zijn in welke subcircle de boom gelegen is (N4 vs N34)
+
+```{r}
+names(trees_wide_CP)
+
+xy_test <- stems_calc_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  reframe(x_m = mean(x_local),
+          y_m = mean(y_local),
+          x_min = min(x_local),
+          y_min = min(y_local),
+          n_xy = n_distinct(x_local)
+          )
+# xy obv de eerste meting: als toen binnen A3 of A4, dan ook verder ingemeten zou ik denken
+xy <- stems_calc_orig %>% 
+  group_by(plot_id, tree_id) %>% 
+  arrange(period) %>% 
+  reframe(x_m = first(x_local),
+          y_m = first(y_local)
+          )
+
+trees_wide_CP <- trees_wide_CP %>% 
+  left_join(xy) %>% 
+  mutate(afstand = (x_m^2 + y_m^2)^0.5) #afstand van boom tot middelpunt van de plot
+
+trees_wide_CP %>% filter(is.na(x_m) | is.na(y_m)) %>% nrow == 0
+
+```
+
+## Correctie gewijzigde A3 (CP)
+
+Aangezien er één reservaat is met een gewijzigde A3 tss decade 1 en 2 (van 9 naar 12m)
+moeten we eerst trees_wide_1 hiervoor aanpassen vooraleer we de twee dataframes terug combineren.
+
+Verwijderen van bomen die in year 2 buiten de A3 van year 1 vallen: enkel voor 
+`r unique(CP_diff_A3$forest_reserve)` én meetperiode tss 2000 en 2010.
+
+
+```{r clean_diff_A3}
+trees_wide_CP %>% filter(forest_reserve == "Zoniën UITBR_1995") %>% select(period) %>% unique()
+trees_wide_CP %>% filter(forest_reserve == "Zoniën UITBR_1995") %>% select(dbh_min_a4_alive) %>% unique()
+trees_wide_CP %>% filter(forest_reserve == "Zoniën UITBR_1995") %>% select(r_A3) %>% unique()
+```
+```{r}
+# enkel voor aanwas tss decade 1 en 2 (year_1 == 2000 & year_2 == 2010)
+to_delete <- trees_wide_CP %>% 
+  # bomen in year 2 die op een afstand > 9 m liggen en smaller zijn dan 30 cm
+  filter(afstand > r_A3 & dbh_2 < dbh_min_a4_alive & 
+           forest_reserve == "Zoniën UITBR_1995" & period == "2000-2010")
+range(to_delete$afstand)
+to_delete %>% filter(status_2 == 11) %>% select(afstand) %>% max() 
+# 11.99485 : OK, enkel dode die op grotere afstand dan 12 m liggen
+range(to_delete$dbh_2) # [1]  50 295: OK, max 295 < treshold
+
+table(to_delete$forest_reserve, to_delete$status_2)
+  #                    11  12
+  # Zoniën UITBR_1995 227  75
+
+# check year 1: klopt A3?
+trees_wide_CP %>% 
+  filter(afstand > r_A3 & dbh_1 < dbh_min_a4_alive & forest_reserve == "Zoniën UITBR_1995") %>% 
+  nrow() == 0
+
+trees_wide_CP_ <- trees_wide_CP %>% 
+  anti_join(to_delete)
+
+nrow(trees_wide_CP_) == nrow(trees_wide_CP) - nrow(to_delete)
+```
+
+```{r}
+ trees_wide_CP <- trees_wide_CP_
+```
+
+
+
+## Correctie lagere treshold dode bomen (CP)
+
+De smalle dode bomen in de A4 verwijderen, zdd treshold van leven en dood gelijk is,
+conform VBI. Ook dode bomen pas vanaf 30 of 40 cm gemeten in de A4.
 
 
 ```{r clean_dead_trees_A4}
 # verwijderen van bomen die in year 2 buiten de A3 van year 1 vallen
       # voor dode bomen in year 2, want geen dode bomen meegenomen van year 1
 #
-to_delete <- trees_wide_all %>% 
+to_delete <- trees_wide_CP %>% 
   # smalle dode bomen in year 2 (tss 10 en 40 cm dbh) wegfilteren
   filter(status_2 == 12 & afstand > r_A3 & dbh_2 < dbh_min_a4_alive) 
 
@@ -525,22 +563,24 @@ table(to_delete$forest_reserve, to_delete$status_2)
   # Zoniën UITBR_1995 111
 
 # check year 1: klopt het dat er geen smalle bomen buiten A3 liggen (enkel levende in yr 1) 
-trees_wide_all %>% 
+trees_wide_CP %>% 
   filter(afstand > r_A3 & dbh_1 < dbh_min_a4_alive) %>% 
   nrow() == 0
 
-trees_wide_all_ <- trees_wide_all %>% 
+trees_wide_CP_ <- trees_wide_CP %>% 
   anti_join(to_delete)
 
-nrow(trees_wide_all_) == nrow(trees_wide_all) - nrow(to_delete)
+nrow(trees_wide_CP_) == nrow(trees_wide_CP) - nrow(to_delete)
 
 ```
 ```{r}
- trees_wide_all <- trees_wide_all_
+ trees_wide_CP <- trees_wide_CP_
 ```
 
 
 # Tree types
+
+## Circular plots
 
 **Type boom** volgens tabel 65 van rapport 2de VBI (Wouters et al.) 
 
@@ -559,11 +599,6 @@ opgemeten)
      51  15814   1006  12092      5   2128   2328  48446  20620 
 
 ```{r treetype_CP}
-trees_wide_CP <- trees_wide_all %>% 
-  filter(plottype == "CP") %>% 
-  # zdd straks kan gecombineerd worden met _CA
-  mutate(dbh_min_core_area = NA, 
-         dbh_min_core_area_dead = NA)
 # dode bomen wegfilteren zdd zelfde treshold als levende bomen
 # NIET NODIG, want we nemen enkel bomen mee die in year 1 levend waren
 # trees_wide_CP <- trees_wide_CP %>% 
@@ -598,10 +633,10 @@ table(trees_wide_CP$tree_type)
 
 ```
 
+
+## Core area
+
 ```{r treetype_CA}
-trees_wide_CA <- trees_wide_all %>% 
-  filter(plottype ==  "CA") %>% 
-  left_join(plotinfo %>% select(plot_id, dbh_min_core_area, dbh_min_core_area_dead))
 table(trees_wide_CA$dbh_min_core_area, trees_wide_CA$dbh_min_core_area_dead)
 # voor CA hebben dead en alive zelfde treshold
 
@@ -616,10 +651,10 @@ table(trees_wide_CA$tree_type)
  # 6159  6744 33822 
 ```
 
-```{r combine}
-trees_wide_def <- rbind(trees_wide_CP, trees_wide_CA)
-```
+# Aanwasberekening
 
+We gebruiken de R-code zoals ontwikkeld door Toon Westra in kader van de bosiventaris, 
+aangepast aan de proefopzet van de bosreservaten.
 
 ## Groeifunctie
 
@@ -629,7 +664,8 @@ Functie voor fitten van model die groei voorspelt per jaar in functie van initi�
 My.Growth<-function(TreeSize,GrowthTree){
   TreeSize_2<-TreeSize^2
   modelInput<-data.frame(GrowthTree,TreeSize,TreeSize_2)
-  if (sum(!is.na(GrowthTree))>10){
+  if (sum(!is.na(GrowthTree))>10 & 
+      dplyr::n_distinct(modelInput$TreeSize) >= 4){
     model<-lm(data=modelInput,GrowthTree~TreeSize+TreeSize_2)
     summary<-summary(model)
     parameters<-list(a=summary$coefficients ["(Intercept)","Estimate"],
@@ -642,129 +678,297 @@ My.Growth<-function(TreeSize,GrowthTree){
   parameters
 }
 
+# originele functie gaf problemen als er minder dan 3 unieke waardes waren voor 
+# "TreeSize" (vol_bole_1 of perimeter_1),
+    # Voor een kwadratisch model heb je minstens drie verschillende boomgroottes nodig.
+    # Daarom beter coef() in plaats van summary(model)$coefficients gebruiken, 
+    # dit is eenvoudiger en robuuster. 
+    # coef() geeft ook de niet-schatbare coëfficiënten terug, als NA.
+    # Daardoor geen foutmelding bij onbruikbare modellen. 
+    # Als het model niet betrouwbaar geschat kan worden, krijg je:
+    #   list(a = NA, b = NA, c = NA)
+    # Zo kan je verwerking van trees_wide_CP en trees_wide_CA gewoon verdergaan.
+# Dat is het geval bij soort 54 in Muizenbos kernvlakte
+# (een NA telt ook mee bij n_distinct => >= 4)
+
 ```
 
 
-Schatten van het volume afgestorven/geëxploiteerde bomen. 
+## Schatten van het volume afgestorven/geëxploiteerde bomen
+
+Dit gaat over bomden die er bij de tweed opname niet meer zijn.
+Komt voor bij zowel kernvlakte als cirkelplot.
 
 Hierbij veronderstellen we dat een boom afsterft/wordt geëxploiteerd op een tijdstip 
 in het midden van beide inventarisatieperiodes. 
 De perimeter en volume op dit tijdstip schatten we aan de hand van groeimodellen.
 
-```{r}
-### toename omtrek/volume per jaar en verschil hoogte tussen
+We werken met een functie, die we vervolgen toepasssen op zowel de cirkelplots, als op de kernvlaktes.
 
-trees_wide_def$PerimeterGrowth<-(trees_wide_def$perimeter_2 - trees_wide_def$perimeter_1)/(trees_wide_def$dt)
+(1) we fitten per boomsoort en bosreservaat een model, zowel voor volume (m3) als voor perimeter (cm)
+      GroeiPerJaar ~ a + b * Boomgrootte_1 + c * (Boomgrootte_1)^2
+      
+Specifiek voor de bosreservaten werd hier "bosreservaat" als extra stratum toegevoegd.
 
-trees_wide_def$VolumeGrowth<-(trees_wide_def$vol_bole_2 - trees_wide_def$vol_bole_1)/(trees_wide_def$dt)
+(2) we berekenen mediaan en gemiddelde van hoogteverschil tussen 
+gepaarde bomen - per plot (en uitgedrukt als gemiddelde groei per jaar)
 
-trees_wide_def$HeightDifference<-(trees_wide_def$calc_height_2 - trees_wide_def$calc_height_1)
-```
-
-Per boomsoort fitten we een model: GroeiPerJaar ~ a + b * Boomgrootte_1 + c * (Boomgrootte_1)^2
-
-Zowel voor volume (m3) als voor perimeter (cm)
-
-```{r}
-####
-
-growthPerSp<-ddply(trees_wide_def,.(species),summarize,
-                   PerimeterGrowthMean=mean(PerimeterGrowth,na.rm=TRUE),
-                   PerimeterGrowthVar=var(PerimeterGrowth,na.rm=TRUE),
-                   VolumeGrowthMean=mean(VolumeGrowth,na.rm=TRUE),
-                   VolumeGrowthVar=var(VolumeGrowth,na.rm=TRUE),
-                   a_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$a,
-                   b_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$b,
-                   c_Vol=My.Growth(TreeSize=vol_bole_1,GrowthTree = VolumeGrowth)$c,
-                   a_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$a,
-                   b_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$b,
-                   c_Per=My.Growth(TreeSize=perimeter_1,GrowthTree = PerimeterGrowth)$c,
-                   NbPairedTrees=sum(!is.na(VolumeGrowth)),
-                   NbTrees=length(species),
-                   NbTrees_1=sum(!is.na(dbh_1)),
-                   NbTrees_2=sum(!is.na(dbh_2))
-)
-
-#### ook model fitten voor alle bomen samen
-
-growthOverallVol<-My.Growth(TreeSize=trees_wide_def$vol_bole_1,GrowthTree = trees_wide_def$VolumeGrowth)
-
-growthOverallPer<-My.Growth(TreeSize=trees_wide_def$perimeter_1,GrowthTree = trees_wide_def$PerimeterGrowth)
-
-#### indien onvoldoende gekoppelde bomen (20) voor bepaalde boomsoort is groeimodel weinig betrouwbaar --> we nemen dan het globale groeimodel voor alle boomsoorten
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$a_Vol<-growthOverallVol$a
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$b_Vol<-growthOverallVol$b
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$c_Vol<-growthOverallVol$c
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$a_Per<-growthOverallPer$a
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$b_Per<-growthOverallPer$b
-
-growthPerSp[growthPerSp$NbPairedTrees<20,]$c_Per<-growthOverallPer$c
-```
-
-Mediaan en gemiddelde van hoogteverschil tussen gepaarde bomen - per plot (en uitgedrukt als gemiddelde groei per jaar)
-
-```{r}
-#### 
-heightDifference<-ddply(trees_wide_def,.(plot_id),summarize,
-                        differenceMedian=(median(HeightDifference,na.rm=TRUE))/dt[1],
-                        differenceMean=(mean(HeightDifference,na.rm=TRUE))/dt[1],
-                        nbPairedTrees=sum(!is.na(HeightDifference)))
-
-#### mediaan van hoogteverschil van alle gepaarde bomen
-difMedianAll<-median(trees_wide_def$HeightDifference/(trees_wide_def$dt),na.rm=TRUE)
-
-# als hoogteverschil per plot niet gekend is, dan mediaan van alle hoogteverschillen over all eplots heen nemen
-heightDifference[is.na(heightDifference$differenceMedian),]$differenceMedian<-difMedianAll
-
-```
-
-Berekening van het geschatte grootte van afgestorven of geëxploiteerde bomen op het 
+(3) we berekenen de geschatte grootte van afgestorven of geëxploiteerde bomen op het 
 moment van afsterven/exploitatie. 
 Voor dit laatste nemen we het tijdstip in het midden tussen beide opnamejaren.
 
-```{r}
-#### 
-trees_wide_def2<-merge(trees_wide_def,growthPerSp[,c("species","a_Vol","b_Vol","c_Vol","a_Per","b_Per","c_Per")],by="species",all.x=TRUE)
+```{r function_volume_dead}
+process_trees <- function(trees) {
 
-# geschat volume (van dode of geëxploiteerde boom die nu niet meer recht staat/gekoppeld kan worden)
-trees_wide_def2 %>% filter(is.na(year_1)) %>% nrow() == 0
+  # 1. Groei berekenen
+  # 2. Groeimodellen per boomsoort
+  # 3. Globale groeimodellen
+  # 4. Groeimodellen combineren
+  # 5. Hoogteverschillen berekenen
+  # 6. Ontbrekende boomafmetingen schatten
+  # 7. Eindresultaat samenstellen
 
-trees_wide_def2$DateDendroVBI1<-ifelse(is.na(trees_wide_def2$DateDendroVBI1),1998,trees_wide_def2$DateDendroVBI1)
-
-trees_wide_def2$vol_bole_2<-ifelse(is.na(trees_wide_def2$vol_bole_2),
-
-                                      trees_wide_def2$vol_bole_1 +
-
-                                        (trees_wide_def2$a_Vol + trees_wide_def2$b_Vol*trees_wide_def2$vol_bole_1+ trees_wide_def2$c_Vol*(trees_wide_def2$vol_bole_1^2))  # geschatte jaarlijkse volumetoename
-
-                                      * trees_wide_def2$dt/2 #geschatte periode van afsterven
-
-                                      ,trees_wide_def2$vol_bole_2)
-
-
-# geschatte perimeter (idem als bij geschat volume)
-trees_wide_def2$perimeter_2<-ifelse(is.na(trees_wide_def2$perimeter_2),
-
-                                            trees_wide_def2$perimeter_1 +
-
-                                              (trees_wide_def2$a_Per + trees_wide_def2$b_Per*trees_wide_def2$perimeter_1+ trees_wide_def2$c_Per*(trees_wide_def2$perimeter_1^2))  # geschatte jaarlijkse Perimeter_cmtoename
-
-                                            * trees_wide_def2$dt/2 #geschatte periode van afsterven
-
-                                            ,trees_wide_def2$perimeter_2)
-
-names(trees_wide_def2)
-trees<-trees_wide_def[,c("IDPlots","species","Species","TreeType","perimeter_1","Height_mVBI1","vol_bole_1","perimeter_2","Height_mVBI2","vol_bole_2","DateDendroVBI1","DateDendroVBI2","StatusTreeCodeVBI2", "DiamClass", "DiamClassLarge")]
-
-trees$dt<-trees$DateDendroVBI2-trees$DateDendroVBI1
-
-trees<-merge(trees,heightDifference,by="IDPlots",all.x=TRUE)
+  return(trees)
+}
 ```
+
+```{r}
+process_trees <- function(trees) {
+
+  # 1. Jaarlijkse groei berekenen
+  trees <- trees %>%
+    mutate(
+      PerimeterGrowth = (perimeter_2 - perimeter_1) / dt,
+      VolumeGrowth = (vol_bole_2 - vol_bole_1) / dt,
+      HeightDifference = calc_height_2 - calc_height_1
+    )
+
+  
+  # 2. Groeimodellen per bosreservaat en boomsoort
+ growthPerSp <- trees %>%
+  dplyr::group_by(forest_reserve, species) %>%
+  dplyr::reframe(
+    PerimeterGrowthMean = mean(PerimeterGrowth, na.rm = TRUE),
+    PerimeterGrowthVar = var(PerimeterGrowth, na.rm = TRUE),
+    VolumeGrowthMean = mean(VolumeGrowth, na.rm = TRUE),
+    VolumeGrowthVar = var(VolumeGrowth, na.rm = TRUE),
+    a_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$a,
+    b_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$b,
+    c_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$c,
+    a_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$a,
+    b_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$b,
+    c_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$c,
+    NbPairedTrees = sum(!is.na(VolumeGrowth)),
+    NbTrees = n(),
+    NbTrees_1 = sum(!is.na(dbh_1)),
+    NbTrees_2 = sum(!is.na(dbh_2))
+  )
+
+
+  # 3. Globale groeimodellen per bosreservaat
+  growthOverall <- trees %>%
+  dplyr::group_by(forest_reserve) %>%
+  dplyr::reframe(
+    PerimeterGrowthMean = mean(PerimeterGrowth, na.rm = TRUE),
+    PerimeterGrowthVar = var(PerimeterGrowth, na.rm = TRUE),
+    VolumeGrowthMean = mean(VolumeGrowth, na.rm = TRUE),
+    VolumeGrowthVar = var(VolumeGrowth, na.rm = TRUE),
+    a_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$a,
+    b_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$b,
+    c_Vol = My.Growth(TreeSize = vol_bole_1, GrowthTree = VolumeGrowth)$c,
+    a_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$a,
+    b_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$b,
+    c_Per = My.Growth(TreeSize = perimeter_1, GrowthTree = PerimeterGrowth)$c,
+    NbPairedTrees = sum(!is.na(VolumeGrowth)),
+    NbTrees = n(),
+    NbTrees_1 = sum(!is.na(dbh_1)),
+    NbTrees_2 = sum(!is.na(dbh_2))
+  )
+
+  # 4. Bij minder dan 20 gepaarde bomen:
+  #    globaal groeimodel gebruiken
+
+  growthPerSp <- growthPerSp %>% 
+    left_join(growthOverall %>% 
+                dplyr::select(forest_reserve, a_Vol, b_Vol, c_Vol, a_Per, b_Per, c_Per)
+              , by = c("forest_reserve")) %>% 
+    mutate(a_Vol = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, a_Vol.y, a_Vol.x)
+           , b_Vol = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, b_Vol.y, b_Vol.x)
+           , c_Vol = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, c_Vol.y, c_Vol.x)
+           , a_Per = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, a_Per.y, a_Per.x)
+           , b_Per = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, b_Per.y, b_Per.x)
+           , c_Per = ifelse(is.na(NbPairedTrees) | NbPairedTrees<20, c_Per.y, c_Per.x)
+           ) %>% 
+    select(forest_reserve, species, contains(c("Var", "Mean"))
+           , a_Vol, b_Vol, c_Vol, a_Per, b_Per, c_Per
+           , contains(c("Nb")))
+
+
+  # 5. Hoogteverschillen per plot
+  heightDifference <- trees %>%
+    group_by(plot_id) %>%
+    reframe(
+      differenceMedian = median(HeightDifference, na.rm = TRUE) / first(dt),
+      differenceMean = mean(HeightDifference, na.rm = TRUE) / first(dt),
+      nbPairedTrees = sum(!is.na(HeightDifference))
+    )
+
+
+  # 6. Groeicoëfficiënten toevoegen
+  trees <- trees %>%
+    left_join(
+      growthPerSp %>%
+        select(
+          forest_reserve, species,
+          a_Vol, b_Vol, c_Vol,
+          a_Per, b_Per, c_Per
+        ),
+      by = c("forest_reserve", "species")
+    )
+
+
+  # 7. Ontbrekende boomafmetingen schatten
+  trees <- trees %>%
+    mutate(
+      vol_bole_2 = if_else(
+        is.na(vol_bole_2),
+        vol_bole_1 +
+          (a_Vol + b_Vol * vol_bole_1 +
+             c_Vol * vol_bole_1^2) * dt / 2,
+        vol_bole_2
+      ),
+
+      perimeter_2 = if_else(
+        is.na(perimeter_2),
+        perimeter_1 +
+          (a_Per + b_Per * perimeter_1 +
+             c_Per * perimeter_1^2) * dt / 2,
+        perimeter_2
+      )
+    )
+
+
+  # 8. Tijdelijke kolommen verwijderen
+  #    en hoogteverschillen toevoegen
+  trees <- trees %>%
+    select(-contains(c("_Vol", "_Per", "HeightDifference"))) %>%
+    left_join(heightDifference, by = "plot_id")
+
+
+  # 9. Alle resultaten teruggeven
+  list(
+    trees = trees,
+    growthPerSp = growthPerSp,
+    growthOverall = growthOverall,
+    heightDifference = heightDifference
+  )
+}
+```
+
+
+```{r vol_dead_CP_CA}
+results_CP <- process_trees(trees_wide_CP)
+results_CA <- process_trees(trees_wide_CA)
+
+```
+
+
+
+## CP: onderscheid EA3 en EA34 
+
+Dit zijn bomen met tree-type = EA3(4), omdat tot nu toe nog niet duidelijk was welke diameter
+ze bij omvallen bereikt hadden.
+
+```{r}
+trees_wide_CP3 <- trees_wide_CP2 %>% 
+  mutate(tree_type = ifelse(tree_type == "EA3(4)"
+                            , ifelse(perimeter_2 >= dbh_min_a4_alive*pi/10, "EA34", "EA3")
+                            , tree_type)
+  ) 
+
+trees_wide_CP3 %>% filter(is.na(tree_type)) %>% nrow() == 0
+# 0 observaties zonder tree type
+
+treeTypenb <- trees_wide_CP3 %>% 
+  group_by(tree_type) %>% 
+  reframe(aantal=length(species))
+
+treeTypenb<-treeTypenb[order(treeTypenb$aantal,decreasing = T),]
+
+```
+
+## CP: volume boom op grens A2-A3 en A3-A4
+
+Berekening volume van boom met diameter = grenswaarde tussen A2 en A3 plot, 
+en diameter = grenswaarde tussen A3 en A4 plot
+
+=> schatting van de hoogte van bomen op het moment dat ze een omtrek hebben overeenkomstig 
+de grenswaarden tussen A2 en A3, en A3 en A4
+
+> !! op voorhand dbh_min berekenen, onafhankelijk van CA of CP en dat dan gebruiken ....
+? anderzijds: moet er een perimeter 34 o height34 zijn voor CA's?
+misschien beter terug opsplitsen?
+
+
+```{r}
+# trees$Perimeter23<-22
+# trees$Perimeter34<-122
+trees <- trees_wide_CP3 %>% 
+  mutate(Perimeter23 = ifelse(plottype == "CA"
+                              , dbh_min_core_area*pi/10
+                              , dbh_min_a3_alive*pi/10)
+         , Perimeter34 = ifelse(plottype == "CA"
+                              , dbh_min_core_area*pi/10
+                              , dbh_min_a4_alive*pi/10)
+         , Height23 = ifelse(tree_type %in% c("N3","N34")
+                             , calc_height_2 - dt*differenceMedian
+                             , NA)
+         , Height34 = ifelse(tree_type == "P34"
+                             ,(calc_height_2-calc_height_1)/(perimeter_2-perimeter_1)*(122-perimeter_1)+calc_height_1,
+
+                       ifelse(tree_type =="EA34",calc_height_1+dt*differenceMedian/2,
+
+                              ifelse(tree_type=="N4",calc_height_2-dt*differenceMedian,
+
+                                     ifelse(tree_type=="N34",(calc_height_2-Height23)/(perimeter_2-22)*(122-22)+Height23,NA))))
+         
+         )
+
+unique(trees$Perimeter23)
+unique(trees$Perimeter34)
+range(trees$Height23)
+range(trees$Height34)
+```
+
+```{r}
+
+
+trees$Height23<-ifelse(tree_type %in% c("N3","N34"),calc_height_2-dt*trees$differenceMedian,NA)
+trees$Height34<-ifelse(tree_type =="P34",(calc_height_2-calc_height_1)/(perimeter_2-perimeter_1)*(122-perimeter_1)+calc_height_1,
+
+                       ifelse(tree_type =="EA34",calc_height_1+dt*trees$differenceMedian/2,
+
+                              ifelse(tree_type=="N4",calc_height_2-dt*trees$differenceMedian,
+
+                                     ifelse(tree_type=="N34",(calc_height_2-trees$Height23)/(perimeter_2-22)*(122-22)+trees$Height23,NA))))
+
+trees$Height23<-pmax(trees$Height23,0)  # (c) Anja: om negatieve hoogtes te vervangen door "0"
+trees$Height34<-pmax(trees$Height34,0)
+
+
+#### Volumeberekening
+trees<-my.CalcVolBA(trees,tarieven = tarieven2ing,nIngang = 2,varNamePerimeter = "Perimeter23",varNameHeight = "Height23",varNameVolume = "Volume23",varNameBasalArea = "BasalArea23",varNameDiameter = "D23")
+# volume23, BasalArea23 en D23 worden berekend
+
+trees<-my.CalcVolBA(trees,tarieven = tarieven2ing,nIngang = 2,varNamePerimeter = "Perimeter34",varNameHeight = "Height34",varNameVolume = "Volume34",varNameBasalArea = "BasalArea34",varNameDiameter = "D34")
+
+```
+
+
+## CA: volume boom op grens A2-A3
+
+
+
 
 ## Aanwas
 
@@ -772,12 +976,21 @@ Aanwas obv vol_bole_m3 & enkel levende bomen in year_1
 
 
 ```{r}
-trees_wide_def_ <- trees_wide_def %>% 
+trees_wide_CP_ <- trees_wide_CP %>% 
   mutate()
   
 ```
 
 
+
+
+
+
+## Samenvoegen CA en CP
+
+```{r combine}
+trees_wide_def <- rbind(trees_wide_CP, trees_wide_CA)
+```
 
 
 
